@@ -18,8 +18,10 @@
  * Then it asks AMQ for the files of each uploaded song that has none, which
  * includes the new songs. Each answer is saved at once, so a run that stops
  * can go on later. A song whose file is already cached gets it as its
- * `webmPath`. The library does not show when AMQ replaces a video, so a
- * replaced file shows only with `--refresh`.
+ * `webmPath`. The library does not show when AMQ replaces a video. A song
+ * whose replacement was approved on Discord after its files were asked
+ * (`lastUpdated` after `filesAskedAt`, from `npm run fetch-approvals`) is
+ * asked again. Any other replaced file shows only with `--refresh`.
  *
  * It logs in with `AMQ_TEST_ACCOUNT_*` and only reads. It disconnects
  * `npm run watch-rooms`, which uses the same account.
@@ -200,7 +202,20 @@ try {
       ? []
       : (
           await songs
-            .find({ files: { $exists: true } })
+            .find({
+              files: { $exists: true },
+              // Not asked since its last replacement was approved.
+              $nor: [
+                {
+                  $expr: {
+                    $gt: [
+                      { $toLong: '$lastUpdated' },
+                      { $ifNull: ['$filesAskedAt', 0] },
+                    ],
+                  },
+                },
+              ],
+            })
             .project<SongDoc>({ annSongId: 1 })
             .toArray()
         ).map((doc) => doc.annSongId)

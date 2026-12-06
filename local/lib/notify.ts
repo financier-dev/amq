@@ -34,7 +34,7 @@ export async function notifyRoom(
   ])
 }
 
-function notifyMac(title: string, body: string) {
+export function notifyMac(title: string, body: string) {
   if (process.platform !== 'darwin') return Promise.resolve()
   return new Promise<void>((resolve, reject) => {
     // Pass the text as arguments, so a room name cannot inject AppleScript.

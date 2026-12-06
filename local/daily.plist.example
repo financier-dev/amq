@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Runs `npm run daily` every day at 06:00. When the Mac sleeps at that time,
+  launchd runs it once when the Mac wakes. Install it with:
+
+    sed "s|REPO|$PWD|g" local/daily.plist.example \
+      > ~/Library/LaunchAgents/local.amq.daily.plist
+    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.amq.daily.plist
+
+  Run it now:  launchctl kickstart gui/$(id -u)/local.amq.daily
+  Remove it:   launchctl bootout gui/$(id -u)/local.amq.daily
+  Set PATH to the folder of your `node` and `npm`.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>local.amq.daily</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>npm</string>
+    <string>run</string>
+    <string>--silent</string>
+    <string>daily</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>REPO</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+  </dict>
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Hour</key>
+    <integer>6</integer>
+    <key>Minute</key>
+    <integer>0</integer>
+  </dict>
+  <key>StandardOutPath</key>
+  <string>REPO/local/.cache/daily.log</string>
+  <key>StandardErrorPath</key>
+  <string>REPO/local/.cache/daily.log</string>
+</dict>
+</plist>

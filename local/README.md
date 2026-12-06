@@ -35,18 +35,20 @@ to any command to see its options.
 
 ## What is inside
 
-| Command                     | What it does                                                           | Logs in as      |
-| --------------------------- | ---------------------------------------------------------------------- | --------------- |
-| `npm run anime-titles`      | Prints the Japanese title of every anime your account uses in games.   | your account    |
-| `npm run watch-rooms`       | Stays online and tells you when a "no dd" room opens.                  | test account    |
-| `npm run rooms`             | Prints the open public rooms and their main settings.                  | test account    |
-| `npm run video-cache`       | Serves your cached song videos to the game and downloads missing ones. | does not log in |
-| `npm run clean-video-cache` | Lists cached videos that AMQ deleted. Deletes them with `--delete`.    | does not log in |
-| `npm run queue-list-videos` | Queues the videos of every song on an anime list for download.         | either, by flag |
-| `npm run scan-library`      | Adds every library song and its files to the song database.            | test account    |
-| `npm run fetch-approvals`   | Downloads new Discord approval messages, then runs `approval-dates`.   | does not log in |
-| `npm run approval-dates`    | Sets when each song was approved and last replaced, from Discord.      | does not log in |
-| `npm run set-favorites`     | Adds combinations of skins and backgrounds to your favorite avatars.   | your account    |
+| Command                      | What it does                                                           | Logs in as      |
+| ---------------------------- | ---------------------------------------------------------------------- | --------------- |
+| `npm run anime-titles`       | Prints the Japanese title of every anime your account uses in games.   | your account    |
+| `npm run watch-rooms`        | Stays online and tells you when a "no dd" room opens.                  | test account    |
+| `npm run rooms`              | Prints the open public rooms and their main settings.                  | test account    |
+| `npm run video-cache`        | Serves your cached song videos to the game and downloads missing ones. | does not log in |
+| `npm run clean-video-cache`  | Lists cached videos that AMQ deleted. Deletes them with `--delete`.    | does not log in |
+| `npm run queue-list-videos`  | Queues the videos of every song on an anime list for download.         | either, by flag |
+| `npm run scan-library`       | Adds every library song and its files to the song database.            | test account    |
+| `npm run fetch-approvals`    | Downloads new Discord approval messages, then runs `approval-dates`.   | does not log in |
+| `npm run approval-dates`     | Sets when each song was approved and last replaced, from Discord.      | does not log in |
+| `npm run update-ensemble-db` | Sends the file IDs and names of every song to the ensemble server.     | does not log in |
+| `npm run daily`              | Runs the daily update: approvals, library, ensemble server.            | test account    |
+| `npm run set-favorites`      | Adds combinations of skins and backgrounds to your favorite avatars.   | your account    |
 
 ## anime-titles
 
@@ -269,8 +271,10 @@ two requests at a time. A song whose file is already in the video cache gets
 it as its `webmPath`. The first run asks about every song and takes about 3
 hours. A stopped run continues where it stopped.
 
-The library does not show when AMQ replaces a video. Use `--refresh` to ask
-for the files of every song again.
+The library does not show when AMQ replaces a video. When `approval-dates`
+found a replacement approved after the song's files were asked, the script
+asks for that song's files again. Use `--refresh` to ask for the files of
+every song again.
 
 | Option              | What it does                                                   |
 | ------------------- | -------------------------------------------------------------- |
@@ -347,3 +351,21 @@ with a user token, not a bot token, is against Discord's terms.
 | Option          | What it does                                 |
 | --------------- | -------------------------------------------- |
 | `-v, --verbose` | Print each match that was not found by file. |
+
+## daily
+
+Runs the daily update of the song database and the ensemble server. It
+downloads no video. Each step runs even when the step before it failed:
+
+1. `fetch-approvals`: download the new messages of the approvals channel.
+2. `scan-library`: add the new library songs and get their files. This logs
+   in with the test account and disconnects `watch-rooms`.
+3. `approval-dates`: set the dates of the songs that step 2 added. AMQ often
+   adds a song to the library some days after its approval.
+4. `update-ensemble-db`: send every song to the ensemble server at
+   `ws://localhost:8765`. The server must be running.
+
+When it ends, it shows a macOS notification with the steps that failed.
+
+To run it every day at 06:00, install `daily.plist.example` as a launchd
+agent. The file tells you how. The output goes to `local/.cache/daily.log`.
