@@ -3,7 +3,9 @@
 These are all the scripts I use for
 [Anime Music Quiz](https://animemusicquiz.com), both in the game and offline
 on my computer. I made them myself. Some ideas came from other players'
-scripts, and recently Claude has done most of the implementation.
+scripts, and recently Claude has done most of the implementation. One script
+is a rewrite of another player's work: Ensemble S/A, by
+[Einlar](https://github.com/Einlar/AMQScripts).
 
 The scripts are personalized for how I play. I did not make them for other
 people, but you can use them as a base for your own scripts.

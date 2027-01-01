@@ -1,5 +1,5 @@
 /*
- * Sends every library song to the ensemble server (`ws://localhost:8765`), as
+ * Sends every library song to the ensemble server (`ws://127.0.0.1:8765`), as
  * `~/repos/scripts/amq/update-ensemble-db-from-file.ts` did, but without
  * `make-song-db.ts`: the file IDs come from the song database
  * (`local/lib/songDb.ts`), not from one AMQ request per song.
@@ -14,11 +14,10 @@
 
 import { writeFile } from 'node:fs/promises'
 import { parseArgs } from 'node:util'
+import { ENSEMBLE_SERVER_URL, storeSongDataMessage } from '@shared/ensemble'
 import { openSongDb, savedMasterListId } from './lib/songDb'
 
-const WEBSOCKET_URL = 'ws://localhost:8765'
 const MAX_BUFFERED_BYTES = 1024 * 1024
-const FIELD_SEPARATOR = '\x1d'
 const REPORT_EVERY = 5000
 
 /** A song as `make-song-db.ts` wrote it. */
@@ -67,7 +66,7 @@ const { values: flags } = parseArgs({
 if (flags.help) {
   console.log(`Usage: npm run update-ensemble-db [-- options]
 
-Sends the file IDs and names of every library song to ${WEBSOCKET_URL}.
+Sends the file IDs and names of every library song to ${ENSEMBLE_SERVER_URL}.
 
   --out <file>  write the songs to a JSON file and send nothing`)
   process.exit(0)
@@ -166,26 +165,27 @@ async function ensembleSongs(): Promise<EnsembleSong[]> {
 }
 
 async function send(songs: EnsembleSong[]) {
-  const websocket = new WebSocket(WEBSOCKET_URL)
+  const websocket = new WebSocket(ENSEMBLE_SERVER_URL)
   await new Promise((resolve, reject) => {
     websocket.onopen = resolve
     websocket.onerror = () =>
-      reject(new Error(`Cannot connect to ${WEBSOCKET_URL}.`))
+      reject(new Error(`Cannot connect to ${ENSEMBLE_SERVER_URL}.`))
   })
 
   const total = songs.reduce((sum, song) => sum + song.fileNames.length, 0)
   let sent = 0
   for (const song of songs) {
     for (const fileName of song.fileNames) {
-      const payload = [
-        fileName,
-        song.songName,
-        song.enName,
-        song.jpName,
-        song.group,
-        ...song.artist,
-      ].join(FIELD_SEPARATOR)
-      websocket.send(`storeSongData ${payload}`)
+      websocket.send(
+        storeSongDataMessage({
+          fileName,
+          songName: song.songName,
+          animeEnglish: song.enName,
+          animeRomaji: song.jpName,
+          group: song.group,
+          artists: song.artist,
+        })
+      )
       while (websocket.bufferedAmount > MAX_BUFFERED_BYTES) {
         await new Promise((r) => setTimeout(r, 100))
       }

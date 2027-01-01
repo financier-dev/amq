@@ -32,6 +32,7 @@ game has loaded.
 | `customCss.ts`              | Page background and transparent panels.                                                                                                                        |                                                                                                                                            |
 | `easyExtraInfo.ts`          | Shows type, vintage, rating, difficulty and sample in the song info box.                                                                                       |                                                                                                                                            |
 | `easySettings.ts`           | Commands that change the game settings.                                                                                                                        | `/diff`, `/type`, `/songs`, `/teams`, `/genre`, `/tag`, `/roomsize`, `/gtime`, `/dist`, `/title`, `/chants`, `/fsr`, `/dubs`, `/settings`  |
+| `ensemble.ts`               | Hosts a song/artist game for one team. Needs the Ensemble S/A server on your computer. See [Ensemble S/A](#ensemble-sa).                                       | `/ensemble`, `/nicknames`                                                                                                                  |
 | `fixHints.ts`               | Restyles the anime title while a name hint shows.                                                                                                              |                                                                                                                                            |
 | `forceVideoHost.ts`         | Pins the video host region.                                                                                                                                    | `/forcehost`                                                                                                                               |
 | `jamVoteResultAnnouncer.ts` | Announces the selected theme and the song type distribution in chat.                                                                                           |                                                                                                                                            |
@@ -48,7 +49,27 @@ game has loaded.
 Type `/help` in the game chat for the list of commands, and `/help <command>`
 for the details of one.
 
-`lib/` holds helpers that more than one script uses.
+`lib/` holds helpers that more than one script uses. `ensemble/` holds the
+parts of `ensemble.ts`.
+
+## Ensemble S/A
+
+`ensemble.ts` is a rewrite of "AMQ 🎺Ensemble🎺 Song/Artist gamemode" by
+[Einlar](https://github.com/Einlar/AMQScripts). The game mode, its server and
+its S/A integration script are Einlar's work. This repository does not
+include the server. Disable the original host script before you use this one.
+
+| Command             | Keys        | What it does                                                       |
+| ------------------- | ----------- | ------------------------------------------------------------------ |
+| `/ensemble start`   |             | Turns on Ensemble S/A and shares it with the players in the room.  |
+| `/ensemble stop`    |             | Stops sharing. Ensemble S/A stays on for you.                      |
+| `/ensemble end`     |             | Turns off all Ensemble S/A features.                               |
+| `/ensemble toggle`  | ALT+G       | Turns Ensemble S/A on or off, without sharing.                     |
+| `/ensemble guess`   | ALT+H       | Shows or hides the S/A message in your answer.                     |
+| `/ensemble infobox` | ALT+SHIFT+H | Shows or hides the S/A info box.                                   |
+| `/ensemble config`  | ALT+SHIFT+G | Opens the settings and the alts.                                   |
+| `/ensemble rules`   |             | Sends the link to the rules in chat.                               |
+| `/nicknames`        |             | Shows the nicknames of an artist. Works while Ensemble S/A is off. |
 
 ## Build
 

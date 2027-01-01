@@ -20,6 +20,8 @@ export interface AnswerResultsData {
     animeDifficulty?: number | null
     songName: string
     artist: string
+    /** `groupId` is set for a group, `artistId` for an artist. */
+    artistInfo?: { name: string; artistId?: number; groupId?: number }
     type: number
     typeNumber: number | null
     rebroadcast?: boolean
@@ -50,6 +52,8 @@ export interface ChatMessageData {
 export interface GameChatMessageData extends ChatMessageData {
   /** The client never says whether this is a number or a string. */
   messageId: number | string
+  /** Set for a message in team chat. */
+  teamMessage?: boolean
 }
 
 export interface PlayerAnsweredData {
@@ -91,13 +95,24 @@ export interface AMQEventMap {
   'chat message': ChatMessageData
   'game chat update': { messages: GameChatMessageData[] }
   'Game Chat Message': GameChatMessageData
+  'artist hover information': {
+    hoverInfo: {
+      groupId?: number
+      memberArtists?: { name: string }[]
+      memberGroups?: { name: string }[]
+    }
+  }
+  'Game Starting': any
   'get all song names': any
+  'guess phase over': null
   'get current master list id': { masterListId: string }
   'Host Promotion': any
   'Jam Vote Result': JamVoteResultData
   'Jam Vote Started': { modifierOptions: { id: number; name: string }[] }
+  'New Player': { name: string }
+  'New Spectator': { name: string }
   'nexus game events': any
-  'play next song': string
+  'play next song': { songNumber: number; [key: string]: any }
   'player answered': PlayerAnsweredData[]
   'player answers': PlayerAnswersData
   'player name change': { gamePlayerId: number; newName: string }
@@ -105,6 +120,7 @@ export interface AMQEventMap {
   'quiz player hint used': any
   'quiz ready': null
   'quiz song hint': any
+  'Rejoining Player': { name: string }
   'return lobby vote start': any
   'Room Settings Changed': any
   'team member answer': { answer: string; gamePlayerId: number }

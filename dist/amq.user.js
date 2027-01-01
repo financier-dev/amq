@@ -19,6 +19,17 @@
     listener.bindListener();
     return () => listener.unbindListener();
   }
+  function addListeners(bindings) {
+    const unbinds = Object.entries(bindings).map(
+      ([event, cb]) => addListener(event, cb)
+    );
+    return () => unbinds.forEach((unbind) => unbind());
+  }
+  function sendCommand(type, command, data) {
+    socket.sendCommand(
+      data === void 0 ? { type, command } : { type, command, data }
+    );
+  }
 
   const defaultNames = { current: [] };
   const lowercaseNames = { current: [] };
@@ -216,6 +227,13 @@
       return avatarName instanceof HTMLElement && avatarName.innerText === playerName;
     }
   );
+  const sendChatMessage = (message) => {
+    socket.sendCommand({
+      type: "lobby",
+      command: "game chat message",
+      data: { msg: message, teamMessage: false }
+    });
+  };
 
   const LOCAL_STORAGE_KEY$1 = "amq-answer-times";
   const STACK_ORDER$1 = 10;
@@ -2646,12 +2664,1194 @@
     default: setup$d
   }, Symbol.toStringTag, { value: 'Module' }));
 
+  const COMMAND_PREFIX = "[MayTheMelodyReachYou]";
+  const INTEGRATION_VERSION = "0.60";
+  const RULES_URL = "https://pastebin.com/0ke6krzM";
+  const MESSAGE_INTERVAL_MS = 300;
+  const REPLY_TIMEOUT_MS = 5e3;
+  function createMessageQueue() {
+    let queue = [];
+    let sending = false;
+    const sendNext = () => {
+      const next = queue.shift();
+      sending = next !== void 0;
+      if (!next) return;
+      const { target, message, onSent } = next;
+      sendCommand("social", "chat message", { target, message });
+      onSent?.();
+      setTimeout(sendNext, MESSAGE_INTERVAL_MS);
+    };
+    return {
+      add(...messages) {
+        queue.push(...messages);
+        if (!sending) sendNext();
+      },
+      clear() {
+        queue = [];
+      }
+    };
+  }
+  function hideCommandMessages() {
+    const handleMessage = ChatBar.prototype.handleMessage;
+    ChatBar.prototype.handleMessage = function(name, message, ...rest) {
+      if (message?.startsWith(COMMAND_PREFIX)) return;
+      return handleMessage.call(this, name, message, ...rest);
+    };
+  }
+  const isIntegrationScriptOn = () => document.getElementById("esaIntegration")?.textContent?.trim() === "on";
+  function createIntegrationChecks() {
+    hideCommandMessages();
+    const queue = createMessageQueue();
+    const pending = /* @__PURE__ */ new Map();
+    const reportMissing = (target) => {
+      pending.delete(target);
+      queue.add({
+        target,
+        message: "It appears you don't have the integration script installed (or it's not up-to-date). If you want, you can find the link in the pastebin above."
+      });
+      gameChat.systemMessage(
+        `${target} does not have the current S/A integration script.`
+      );
+    };
+    addListener("chat message", ({ sender, message }) => {
+      if (!pending.has(sender)) return;
+      if (message !== `${COMMAND_PREFIX}V:${INTEGRATION_VERSION}`) return;
+      clearTimeout(pending.get(sender));
+      pending.delete(sender);
+      queue.add(
+        { target: sender, message: `${COMMAND_PREFIX}activate` },
+        { target: sender, message: "Your s/a integration is active! 🎺" }
+      );
+      gameChat.systemMessage(`${sender} has the S/A integration script.`);
+    });
+    return {
+      check(target) {
+        if (target === selfName || pending.has(target)) return;
+        pending.set(target, void 0);
+        queue.add(
+          {
+            target,
+            message: `o/ Welcome to the Ensemble S/A game! 🎺 Rules here: ${RULES_URL}`
+          },
+          {
+            target,
+            message: "Lemme quickly check if you have the (optional) s/a integration script..."
+          },
+          {
+            target,
+            message: `${COMMAND_PREFIX}version`,
+            onSent: () => pending.set(
+              target,
+              setTimeout(() => reportMissing(target), REPLY_TIMEOUT_MS)
+            )
+          }
+        );
+      },
+      cancelAll() {
+        queue.clear();
+        pending.forEach((timer) => clearTimeout(timer));
+        pending.clear();
+      }
+    };
+  }
+
+  const ENSEMBLE_SERVER_URL = "ws://127.0.0.1:8765";
+  const FIELD_SEPARATOR = "";
+  const joinFields = (fields) => fields.map((field) => field ?? "").join(FIELD_SEPARATOR);
+  const storeSongDataMessage = (song) => `storeSongData ${joinFields([
+  song.fileName,
+  song.songName,
+  song.animeEnglish,
+  song.animeRomaji,
+  song.group,
+  ...song.artists
+])}`;
+
+  const TIMEOUT_MS = 5e3;
+  function fetchAlts() {
+    return new Promise((resolve, reject) => {
+      const websocket = new WebSocket(ENSEMBLE_SERVER_URL);
+      const timer = setTimeout(() => {
+        websocket.close();
+        reject(new Error("the Ensemble server did not answer"));
+      }, TIMEOUT_MS);
+      websocket.onopen = () => websocket.send("getAllAlts");
+      websocket.onerror = () => {
+        clearTimeout(timer);
+        reject(new Error(`cannot connect to ${ENSEMBLE_SERVER_URL}`));
+      };
+      websocket.onmessage = (event) => {
+        const message = String(event.data);
+        if (!message.startsWith("allAlts:")) return;
+        clearTimeout(timer);
+        websocket.close();
+        resolve(JSON.parse(message.slice("allAlts:".length)));
+      };
+    });
+  }
+  const normalize = (name) => name.trim().toLowerCase().split(/\s+/).join(" ");
+  const nameMatches = (name, query) => {
+    const target = normalize(name);
+    return target === query || target.split(" ").reverse().join(" ") === query;
+  };
+  const escapeHtml = (text) => text.replace(/[&<>"']/g, (char) => `&#${char.charCodeAt(0)};`);
+  function registerNicknames() {
+    registerCommand(
+      "nicknames",
+      () => ({
+        shortHelp: "Show the nicknames of an artist",
+        longHelp: "Usage: /nicknames &lt;artist&gt;</br>Shows the artist nicknames that the Ensemble S/A server uses. Case does not matter, and the family name can come first."
+      }),
+      (args) => {
+        const query = normalize(args);
+        if (!query) {
+          gameChat.systemMessage("Usage: /nicknames &lt;artist&gt;");
+          return;
+        }
+        fetchAlts().then(
+          (alts) => {
+            const matches = alts.filter(
+              ([name, type]) => type === "artist" && nameMatches(name, query)
+            );
+            if (!matches.length) {
+              gameChat.systemMessage(
+                `No nicknames for ${escapeHtml(args.trim())}.`
+              );
+              return;
+            }
+            for (const [name, , nicknames] of matches) {
+              gameChat.systemMessage(
+                `${escapeHtml(name)}: ${nicknames.map(escapeHtml).join(", ")}`
+              );
+            }
+          },
+          (error) => gameChat.systemMessage(`/nicknames failed: ${error.message}`)
+        );
+      }
+    );
+  }
+
+  function parseStats(payload) {
+    const stats = JSON.parse(payload);
+    return stats.songName ? stats : null;
+  }
+  function createServer(handlers) {
+    let websocket = null;
+    const isOpen = () => websocket?.readyState === WebSocket.OPEN;
+    const send = (message) => {
+      if (isOpen()) websocket?.send(message);
+    };
+    const handleMessage = (message) => {
+      const separator = message.indexOf(":");
+      const payload = message.slice(separator + 1);
+      switch (message.slice(0, separator)) {
+        case "answer":
+          return handlers.onAnswer(payload);
+        case "stats":
+          return handlers.onStats(parseStats(payload));
+        case "skip":
+          return handlers.onSkip();
+        case "chat":
+          return handlers.onChat(payload);
+        case "allAlts":
+          return handlers.onAlts(JSON.parse(payload));
+      }
+    };
+    return {
+      isOpen,
+      connect() {
+        const current = new WebSocket(ENSEMBLE_SERVER_URL);
+        websocket = current;
+        current.onopen = () => {
+          if (websocket === current) handlers.onOpen();
+        };
+        current.onmessage = (event) => {
+          if (websocket === current) handleMessage(String(event.data));
+        };
+        current.onclose = () => {
+          if (websocket !== current) return;
+          websocket = null;
+          handlers.onLost();
+        };
+      },
+      /** Messages already sent still reach the server. */
+      close() {
+        const current = websocket;
+        websocket = null;
+        current?.close();
+      },
+      setSong(quizId, songNumber, fileNames) {
+        if (!fileNames.length) return;
+        send(`setSongUrls ${[quizId, songNumber, ...fileNames].join(",")}`);
+      },
+      storeSong: (song) => send(storeSongDataMessage(song)),
+      score: (guess) => send(`score ${guess}`),
+      setAnswers: (answers) => send(`answers ${JSON.stringify(answers)}`),
+      setConfig: (config) => send(`updateConfig ${JSON.stringify(config)}`),
+      requestAlts: () => send("getAllAlts"),
+      changeAlt: (operation, { type, name, alt }) => send(`configureAlt ${joinFields([operation, type, name, alt])}`)
+    };
+  }
+
+  const STORAGE_KEY$1 = "esaConfig";
+  const MATCHING_MODES = ["doomed", "strict", "cumulative"];
+  const DEFAULTS = {
+    matching_mode: "cumulative",
+    anime_title_language: "en",
+    partial_match_threshold: 45,
+    delay_after_match: 0,
+    undefined_message: "Nandesuka, kore? 🎺",
+    auto_skip: true,
+    cumulative_threshold: 5,
+    auto_show: false,
+    auto_message: false,
+    auto_check_integration: true
+  };
+  function loadSettings() {
+    let stored = {};
+    try {
+      stored = JSON.parse(localStorage.getItem(STORAGE_KEY$1) ?? "{}");
+    } catch (error) {
+      console.error("[amq] Cannot read the Ensemble S/A settings", error);
+    }
+    const settings = { ...DEFAULTS, ...stored };
+    if (!MATCHING_MODES.includes(settings.matching_mode)) {
+      settings.matching_mode = DEFAULTS.matching_mode;
+    }
+    return settings;
+  }
+  const saveSettings = (settings) => localStorage.setItem(STORAGE_KEY$1, JSON.stringify(settings));
+  const toServerConfig = (settings) => ({
+    matching_mode: settings.matching_mode,
+    anime_title_language: settings.anime_title_language,
+    partial_match_threshold: settings.partial_match_threshold,
+    delay_after_match: settings.delay_after_match,
+    undefined_message: settings.undefined_message,
+    auto_skip: settings.auto_skip,
+    cumulative_threshold: settings.cumulative_threshold
+  });
+
+  const MODAL_ID = "amq-ensemble-settings";
+  const settingsModalCss = `
+#${MODAL_ID} .modal-body {
+  max-height: calc(100vh - 150px);
+  overflow-y: auto;
+  padding: 14px;
+}
+
+#${MODAL_ID} [hidden] {
+  display: none;
+}
+
+#${MODAL_ID} input:not([type='checkbox']),
+#${MODAL_ID} select {
+  padding: 3px 6px;
+  border: 1px solid #6d6d6d;
+  border-radius: 4px;
+  color: #f8f9fa;
+  background-color: #1b1b1b;
+}
+
+#${MODAL_ID} .amqEnsembleSetting {
+  display: grid;
+  grid-template-columns: 1fr 200px;
+  gap: 2px 14px;
+  align-items: center;
+  margin-bottom: 12px;
+  font-weight: normal;
+}
+
+#${MODAL_ID} .amqEnsembleSetting > input[type='checkbox'] {
+  justify-self: start;
+  margin: 0;
+}
+
+#${MODAL_ID} .amqEnsembleSetting > small {
+  grid-column: 1 / -1;
+  color: #b0b0b0;
+}
+
+#${MODAL_ID} .amqEnsembleAltForm {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+#${MODAL_ID} .amqEnsembleAltForm input {
+  flex: 1;
+  min-width: 0;
+}
+
+#${MODAL_ID} table {
+  width: 100%;
+}
+
+#${MODAL_ID} :is(th, td) {
+  padding: 2px 6px;
+  overflow-wrap: anywhere;
+}
+
+#${MODAL_ID} tbody tr:nth-child(odd) {
+  background-color: rgba(0, 0, 0, 0.25);
+}
+`;
+  const html = `
+<div class="modal fade tab-modal" id="${MODAL_ID}" tabindex="-1" role="dialog">
+  <div class="modal-dialog" role="document">
+    <div class="modal-content">
+      <div class="modal-header">
+        <button type="button" class="close" data-dismiss="modal" aria-label="Close">
+          <span aria-hidden="true">&times;</span>
+        </button>
+        <h4 class="modal-title">Ensemble S/A Settings</h4>
+        <div class="tabContainer">
+          <div class="tab clickAble selected" data-tab="main"><h5>Main</h5></div>
+          <div class="tab clickAble" data-tab="alts"><h5>Alts</h5></div>
+        </div>
+      </div>
+      <div class="modal-body">
+        <form data-panel="main">
+          <label class="amqEnsembleSetting">
+            Matching mode
+            <select name="matching_mode">
+              <option value="doomed">Doomed</option>
+              <option value="strict">Strict</option>
+              <option value="cumulative">Cumulative</option>
+            </select>
+            <small>
+              Doomed: one player types the full name. Case, symbols and spaces
+              must be exact.<br>
+              Strict: one player types the full name without typos. Put commas
+              between names.<br>
+              Cumulative: each correct word counts, from any player. You do not
+              need commas.
+            </small>
+          </label>
+          <label class="amqEnsembleSetting">
+            Anime title language
+            <select name="anime_title_language">
+              <option value="en">English</option>
+              <option value="jp">Romaji</option>
+            </select>
+          </label>
+          <label class="amqEnsembleSetting">
+            Guess reveal threshold (%)
+            <input name="partial_match_threshold" type="number" min="0" max="100" step="5" required>
+            <small>
+              A partial match shows when its score reaches this value. Dots
+              replace the missing characters.
+            </small>
+          </label>
+          <label class="amqEnsembleSetting">
+            Cumulative threshold (characters)
+            <input name="cumulative_threshold" type="number" min="3" max="10" required>
+            <small>
+              The number of correct characters in a row that a guess needs.
+              Only cumulative mode uses it.
+            </small>
+          </label>
+          <label class="amqEnsembleSetting">
+            Delay before the anime title (ms)
+            <input name="delay_after_match" type="number" min="0" max="1000" step="100" required>
+          </label>
+          <label class="amqEnsembleSetting">
+            Undefined message
+            <input name="undefined_message" type="text">
+            <small>Shows when the server does not know the song.</small>
+          </label>
+          <label class="amqEnsembleSetting">
+            Show the S/A message when a quiz starts
+            <input name="auto_show" type="checkbox">
+          </label>
+          <label class="amqEnsembleSetting">
+            Show the S/A message again for each new song
+            <input name="auto_message" type="checkbox">
+          </label>
+          <label class="amqEnsembleSetting">
+            Vote to skip when the S/A is complete
+            <input name="auto_skip" type="checkbox">
+          </label>
+          <label class="amqEnsembleSetting">
+            Check players for the S/A integration script
+            <input name="auto_check_integration" type="checkbox">
+            <small>
+              In ensemble mode, each player and spectator gets direct messages
+              from you.
+            </small>
+          </label>
+          <button type="submit" class="btn btn-primary">Apply</button>
+        </form>
+        <div data-panel="alts" hidden>
+          <div class="amqEnsembleAltForm">
+            <input type="search" placeholder="Search alts">
+          </div>
+          <form class="amqEnsembleAltForm">
+            <select name="type">
+              <option value="artist">Artist</option>
+              <option value="song">Song</option>
+            </select>
+            <input name="name" placeholder="Original name (exact)" required>
+            <input name="alt" placeholder="Alternative name" required>
+            <button type="submit" class="btn btn-primary">Add</button>
+          </form>
+          <p data-empty>No alts to show. Alts load when Ensemble S/A connects.</p>
+          <table>
+            <thead>
+              <tr>
+                <th class="clickAble" data-sort="type">Type</th>
+                <th class="clickAble" data-sort="name">Name</th>
+                <th class="clickAble" data-sort="alt">Alt</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+`;
+  const isSameAlt = (a, b) => a.type === b.type && a.name === b.name && a.alt === b.alt;
+  function createSettingsModal(settings, { onApply, onChangeAlt }) {
+    document.getElementById("gameContainer")?.insertAdjacentHTML("beforeend", html);
+    const modal = document.getElementById(MODAL_ID);
+    const find = (selector) => modal.querySelector(selector);
+    const settingsForm = find('form[data-panel="main"]');
+    const altForm = find('[data-panel="alts"] form');
+    const search = find('input[type="search"]');
+    const tableBody = find("tbody");
+    const emptyText = find("[data-empty]");
+    const fields = [
+      ...settingsForm.querySelectorAll(
+        "[name]"
+      )
+    ];
+    const isCheckbox = (field) => field.type === "checkbox";
+    const fillForm = () => {
+      for (const field of fields) {
+        const value = settings[field.name];
+        if (isCheckbox(field)) field.checked = Boolean(value);
+        else field.value = String(value);
+      }
+    };
+    const readForm = () => Object.fromEntries(
+      fields.map((field) => {
+        if (isCheckbox(field)) return [field.name, field.checked];
+        if (field.type === "number") return [field.name, Number(field.value)];
+        return [field.name, field.value];
+      })
+    );
+    const selectTab = (name) => {
+      for (const tab of modal.querySelectorAll("[data-tab]")) {
+        tab.classList.toggle("selected", tab.dataset.tab === name);
+      }
+      for (const panel of modal.querySelectorAll("[data-panel]")) {
+        panel.hidden = panel.dataset.panel !== name;
+      }
+    };
+    let alts = [];
+    let sortKey = "name";
+    let sortDirection = 1;
+    const makeRow = (entry) => {
+      const row = document.createElement("tr");
+      row.className = "clickAble";
+      for (const text of [
+        entry.type === "song" ? "Song" : "Artist",
+        entry.name,
+        entry.alt
+      ]) {
+        row.insertCell().textContent = text;
+      }
+      row.addEventListener("click", () => {
+        for (const key of ["type", "name", "alt"]) {
+          const field = altForm.elements.namedItem(key);
+          field.value = entry[key];
+        }
+      });
+      const removeIcon = document.createElement("i");
+      removeIcon.className = "fa fa-trash clickAble";
+      removeIcon.title = "Remove this alt";
+      removeIcon.addEventListener("click", (event) => {
+        event.stopPropagation();
+        if (!onChangeAlt("remove", entry)) return;
+        alts = alts.filter((alt) => !isSameAlt(alt, entry));
+        renderAlts();
+      });
+      row.insertCell().append(removeIcon);
+      return row;
+    };
+    const renderAlts = () => {
+      const query = search.value.trim().toLowerCase();
+      const shown = alts.filter(
+        ({ name, alt }) => [name, alt].some((text) => text.toLowerCase().includes(query))
+      ).sort((a, b) => sortDirection * a[sortKey].localeCompare(b[sortKey]));
+      tableBody.replaceChildren(...shown.map(makeRow));
+      emptyText.hidden = shown.length > 0;
+    };
+    settingsForm.addEventListener("submit", (event) => {
+      event.preventDefault();
+      Object.assign(settings, readForm());
+      onApply();
+      $(modal).modal("hide");
+    });
+    altForm.addEventListener("submit", (event) => {
+      event.preventDefault();
+      const data = new FormData(altForm);
+      const entry = {
+        type: data.get("type"),
+        name: String(data.get("name")).trim(),
+        alt: String(data.get("alt")).trim()
+      };
+      if (!entry.name || !entry.alt) return;
+      if (alts.some((alt) => isSameAlt(alt, entry))) return;
+      if (!onChangeAlt("add", entry)) return;
+      alts.push(entry);
+      altForm.reset();
+      renderAlts();
+    });
+    search.addEventListener("input", renderAlts);
+    for (const header of modal.querySelectorAll("[data-sort]")) {
+      header.addEventListener("click", () => {
+        const key = header.dataset.sort;
+        sortDirection = key === sortKey ? -sortDirection : 1;
+        sortKey = key;
+        renderAlts();
+      });
+    }
+    for (const tab of modal.querySelectorAll("[data-tab]")) {
+      tab.addEventListener("click", () => selectTab(tab.dataset.tab));
+    }
+    renderAlts();
+    return {
+      open() {
+        fillForm();
+        selectTab("main");
+        $(modal).modal("show");
+      },
+      setAlts(entries) {
+        alts = entries.flatMap(
+          ([name, type, names]) => names.map((alt) => ({ name, type, alt }))
+        );
+        renderAlts();
+      }
+    };
+  }
+
+  const FIELD_ID = "amq-ensemble-song-field";
+  const songFieldCss = `
+#${FIELD_ID} {
+  width: 80%;
+  margin: 8px auto 5px;
+  padding: 5px;
+}
+
+#${FIELD_ID}[hidden] {
+  display: none;
+}
+`;
+  function createSongField(onInput) {
+    const container = document.createElement("div");
+    container.id = FIELD_ID;
+    container.className = "floatingContainer";
+    container.hidden = true;
+    const input = document.createElement("input");
+    input.type = "text";
+    input.className = "flatTextInput";
+    input.placeholder = "Song Name / Group / Artists";
+    input.maxLength = 150;
+    container.append(input);
+    document.getElementById("qpAnimeCenterContainer")?.append(container);
+    const history = [];
+    input.addEventListener("input", () => onInput(input.value));
+    input.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" && !event.isComposing) {
+        const guess = input.value.trim();
+        if (guess && history.at(-1) !== guess) history.push(guess);
+        input.value = "";
+      } else if (event.key === "z" && event.ctrlKey) {
+        const guess = history.pop();
+        if (guess === void 0) return;
+        event.preventDefault();
+        input.value = guess;
+      }
+    });
+    const setVisible = (visible) => {
+      container.hidden = !visible;
+      window.dispatchEvent(new Event("resize"));
+    };
+    return {
+      setVisible,
+      focus: () => input.focus(),
+      clear() {
+        input.value = "";
+      }
+    };
+  }
+
+  const INFO_ID = "amq-ensemble-song-info";
+  const SPACER_ID = "amq-ensemble-spacer";
+  const AMQ_HIDER_TEXT = "?";
+  const FULL_MATCH_SCORE = 99.9;
+  const UNKNOWN_SONG = {
+    songName: { bestGuess: "Undefined", bestScore: 100 },
+    artists: []
+  };
+  const songInfoCss = `
+#${INFO_ID} {
+  max-height: 100%;
+  overflow-y: auto;
+  font-size: 14px;
+}
+
+#${INFO_ID} .amqEnsembleHeader {
+  padding: 6px 12px;
+  font-weight: bold;
+}
+
+#${INFO_ID} .amqEnsembleMatch {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 4px 14px;
+}
+
+#${INFO_ID} .amqEnsembleName {
+  max-width: 70%;
+  overflow-wrap: break-word;
+  text-align: left;
+  font-family: Menlo, Monaco, Consolas, 'Courier New', monospace;
+}
+
+#${INFO_ID} .amqEnsembleScore {
+  min-width: 36px;
+  padding: 4px 8px;
+  border-radius: 12px;
+  color: #2e2c2c;
+  background-color: #ffc107;
+  font-size: 11px;
+  font-weight: bold;
+  text-align: center;
+}
+
+#${INFO_ID} .amqEnsembleScore.none {
+  color: #fff;
+  background-color: #f44336;
+}
+
+#${INFO_ID} .amqEnsembleScore.full {
+  background-color: #4caf50;
+}
+`;
+  const isFullMatch = (guess) => guess.bestScore > FULL_MATCH_SCORE;
+  function makeDiv(className, ...content) {
+    const div = document.createElement("div");
+    div.className = className;
+    div.append(...content);
+    return div;
+  }
+  function makeMatch(guess) {
+    const score = makeDiv("amqEnsembleScore", `${Math.round(guess.bestScore)}%`);
+    if (!guess.bestGuess) score.classList.add("none");
+    else if (isFullMatch(guess)) score.classList.add("full");
+    return makeDiv(
+      "amqEnsembleMatch",
+      makeDiv("amqEnsembleName", guess.bestGuess || "???"),
+      score
+    );
+  }
+  const makeSection = (title, guesses) => makeDiv("", makeDiv("amqEnsembleHeader", title), ...guesses.map(makeMatch));
+  function createSongInfo() {
+    const hider = document.getElementById("qpInfoHider");
+    const linkRow = document.getElementById("qpSongInfoLinkRow");
+    const spacer = document.createElement("div");
+    spacer.id = SPACER_ID;
+    spacer.hidden = true;
+    linkRow?.before(spacer);
+    let completed = [];
+    const sortArtists = (artists) => {
+      const full = artists.filter(isFullMatch);
+      if (!full.length) completed = [];
+      for (const { bestGuess } of full) {
+        if (!completed.includes(bestGuess)) completed.push(bestGuess);
+      }
+      full.sort(
+        (a, b) => completed.indexOf(a.bestGuess) - completed.indexOf(b.bestGuess)
+      );
+      const partial = artists.filter((artist) => !isFullMatch(artist)).sort((a, b) => b.bestScore - a.bestScore);
+      return { sorted: [...full, ...partial], fullCount: full.length };
+    };
+    const fitHeight = () => {
+      const box = document.getElementById("qpSongInfoContainer");
+      const answer = document.getElementById("qpAnswerInputContainer");
+      if (!box || !answer) return;
+      const gap = Math.ceil(
+        answer.getBoundingClientRect().bottom - box.getBoundingClientRect().bottom
+      );
+      if (gap <= 0) return;
+      spacer.style.height = `${gap}px`;
+      spacer.hidden = false;
+    };
+    return {
+      show(stats) {
+        const { songName, group, artists } = stats ?? UNKNOWN_SONG;
+        const { sorted, fullCount } = sortArtists(artists);
+        const title = document.createElement("h3");
+        title.textContent = "S/A Info";
+        const info = makeDiv(
+          "",
+          title,
+          makeSection("Song Name", [songName]),
+          ...group ? [makeSection("Group", [group])] : [],
+          makeSection(`Artists (${fullCount}/${artists.length})`, sorted)
+        );
+        info.id = INFO_ID;
+        hider?.replaceChildren(info);
+        fitHeight();
+      },
+      collapse() {
+        spacer.hidden = true;
+      },
+      clear() {
+        completed = [];
+        spacer.hidden = true;
+        hider?.replaceChildren(AMQ_HIDER_TEXT);
+      }
+    };
+  }
+
+  const ORIGINAL_URL = "https://github.com/Einlar/AMQScripts";
+  const isRanked = () => lobby.inLobby && lobby.settings.gameMode === "Ranked" || quiz.inQuiz && quiz.gameMode === "Ranked";
+  const currentFileNames = () => Object.values(quizVideoController.getCurrentPlayer()?.videoMap ?? {}).flatMap((files) => Object.values(files ?? {})).filter(Boolean).map((file) => file.split("/").pop());
+  const lastSubmittedAnswer = () => quiz.answerInput.typingInput.quizAnswerState.currentAnswer ?? null;
+  const submitAnswer = (answer) => {
+    if (!quiz.inQuiz || quiz.isSpectator) return;
+    $("#qpAnswerInput").val(answer);
+    quiz.answerInput.submitAnswer(true);
+  };
+  const shuffle = (text) => [...text].map((char) => ({ char, order: Math.random() })).sort((a, b) => a.order - b.order).map(({ char }) => char);
+  function requestGroupMembers(groupId, callback) {
+    const unbind = addListener("artist hover information", ({ hoverInfo }) => {
+      if (hoverInfo.groupId !== groupId) return;
+      unbind();
+      callback(
+        [
+          ...hoverInfo.memberArtists ?? [],
+          ...hoverInfo.memberGroups ?? []
+        ].map(({ name }) => name)
+      );
+    });
+    sendCommand("library", "artist hover information", { groupId });
+  }
+  async function setup$c() {
+    _GM_addStyle(songFieldCss + songInfoCss + settingsModalCss);
+    registerNicknames();
+    const settings = loadSettings();
+    const animeNames = getAllAnimeNames({ lowercase: true });
+    const isValidAnime = (name) => animeNames.current.includes(name.toLocaleLowerCase());
+    let active = false;
+    let ensembleMode = false;
+    let showMessage = false;
+    let showInfo = true;
+    let focusTarget = "song";
+    let answerLocked = false;
+    let stats = null;
+    let serverAnswer = null;
+    let sentAnswer = null;
+    const checks = createIntegrationChecks();
+    const songInfo = createSongInfo();
+    const sendGuess = (guess) => {
+      if (active && !isRanked()) server.score(guess);
+    };
+    const songField = createSongField(sendGuess);
+    const server = createServer({
+      onOpen() {
+        gameChat.systemMessage("Ensemble S/A: ✅");
+        sendConfig();
+        server.requestAlts();
+        if (quiz.inQuiz) sendCurrentSong();
+        if (ensembleMode) checkEveryone();
+      },
+      onLost() {
+        turnOff();
+        gameChat.systemMessage(
+          "Ensemble S/A: ❌",
+          "There is no connection to the server."
+        );
+      },
+      onAnswer(answer) {
+        serverAnswer = answer;
+        if (showMessage) submitServerAnswer();
+      },
+      onStats(newStats) {
+        showSpecialCharacters(newStats);
+        stats = newStats;
+        if (showInfo) songInfo.show(stats);
+        if (!showMessage) return;
+        if (!stats) focusAnswer();
+        else if (focusTarget === "answer") focusSong();
+      },
+      onSkip() {
+        if (showMessage && quiz.inQuiz) quiz.skipController.voteSkip();
+      },
+      onChat: sendChatMessage,
+      onAlts: (alts) => modal.setAlts(alts)
+    });
+    const sendConfig = () => server.setConfig({
+      ...toServerConfig(settings),
+      integration_enabled: ensembleMode
+    });
+    const modal = createSettingsModal(settings, {
+      onApply() {
+        saveSettings(settings);
+        sendConfig();
+        gameChat.systemMessage("Ensemble S/A settings saved.");
+      },
+      onChangeAlt(operation, alt) {
+        if (!server.isOpen()) {
+          gameChat.systemMessage(
+            "Turn on Ensemble S/A before you change the alts."
+          );
+          return false;
+        }
+        server.changeAlt(operation, alt);
+        return true;
+      }
+    });
+    const sendCurrentSong = () => server.setSong(
+      quiz.quizDescription?.quizId ?? "",
+      quiz.infoContainer.currentSongNumber,
+      currentFileNames()
+    );
+    const showSpecialCharacters = (newStats) => {
+      const characters = newStats?.specialCharacters;
+      if (!showMessage || !characters) return;
+      if (characters === stats?.specialCharacters) return;
+      sendChatMessage(`💀: ${shuffle(characters).join(" ")}`);
+    };
+    const lockAnswer = () => {
+      if ($("#qpAnswerInput").prop("disabled")) return;
+      answerLocked = true;
+      quiz.answerInput.disable();
+    };
+    const submitServerAnswer = () => {
+      if (serverAnswer === null || !quiz.inQuiz) return;
+      if (serverAnswer === settings.undefined_message && lastSubmittedAnswer() !== null)
+        return;
+      lockAnswer();
+      sentAnswer = serverAnswer;
+      submitAnswer(serverAnswer);
+    };
+    const withdrawAnswer = () => {
+      if (!quiz.inQuiz || quiz.isSpectator) return;
+      if (sentAnswer === null || lastSubmittedAnswer() !== sentAnswer) return;
+      sentAnswer = null;
+      $("#qpAnswerInput").val("");
+      quiz.answerInput.typingInput.quizAnswerState.reset();
+      sendCommand("quiz", "quiz answer", { answer: " " });
+    };
+    const releaseAnswer = () => {
+      if (!quiz.inQuiz) {
+        answerLocked = false;
+        return;
+      }
+      if (answerLocked) {
+        answerLocked = false;
+        quiz.answerInput.enable();
+      }
+      const answer = lastSubmittedAnswer();
+      if (answer && !isValidAnime(answer)) submitAnswer("");
+    };
+    const focusSong = () => {
+      focusTarget = "song";
+      if (showMessage) songField.focus();
+    };
+    const focusAnswer = () => {
+      focusTarget = "answer";
+      releaseAnswer();
+      $("#qpAnswerInput").trigger("focus");
+    };
+    const setShowMessage = (show) => {
+      showMessage = show;
+      gameChat.systemMessage(`S/A message: ${show ? "🎺" : "❌"}`);
+      if (!show) {
+        withdrawAnswer();
+        focusAnswer();
+        return;
+      }
+      submitServerAnswer();
+      sendGuess("");
+      if (serverAnswer === settings.undefined_message) focusAnswer();
+      else focusSong();
+    };
+    const checkEveryone = () => {
+      if (!settings.auto_check_integration) return;
+      const players = Object.values(
+        (quiz.inQuiz ? quiz.players : lobby.players) ?? {}
+      );
+      for (const { name } of [...players, ...gameChat.spectators]) {
+        checks.check(name);
+      }
+    };
+    const checkNewPlayer = ({ name }) => {
+      if (ensembleMode && settings.auto_check_integration) checks.check(name);
+    };
+    const turnOn = () => {
+      if (isRanked()) {
+        gameChat.systemMessage(
+          "You cannot use Ensemble S/A in Ranked. Use it in a different room."
+        );
+        return false;
+      }
+      active = true;
+      showMessage = false;
+      songField.setVisible(true);
+      server.connect();
+      return true;
+    };
+    const turnOff = () => {
+      ensembleMode = false;
+      checks.cancelAll();
+      sendConfig();
+      server.close();
+      active = false;
+      showMessage = false;
+      focusTarget = "song";
+      stats = null;
+      serverAnswer = null;
+      if (sentAnswer !== null && !isValidAnime(sentAnswer)) withdrawAnswer();
+      sentAnswer = null;
+      releaseAnswer();
+      songField.clear();
+      songField.setVisible(false);
+      songInfo.clear();
+      modal.setAlts([]);
+    };
+    const start = () => {
+      if (isIntegrationScriptOn()) {
+        gameChat.systemMessage(
+          "Turn off the S/A integration script (ALT+B) before you start Ensemble S/A."
+        );
+        return;
+      }
+      if (active) {
+        ensembleMode = true;
+        sendConfig();
+        if (server.isOpen()) checkEveryone();
+        return;
+      }
+      if (!turnOn()) return;
+      ensembleMode = true;
+      showMessage = true;
+    };
+    const stop = () => {
+      if (!ensembleMode) {
+        gameChat.systemMessage("Ensemble mode is not on.");
+        return;
+      }
+      ensembleMode = false;
+      checks.cancelAll();
+      sendConfig();
+      gameChat.systemMessage(
+        "Ensemble mode stopped.",
+        "Ensemble S/A is still on for you. Use /ensemble end to turn it off."
+      );
+    };
+    const end = () => {
+      if (!active) {
+        gameChat.systemMessage("Ensemble S/A is not on.");
+        return;
+      }
+      turnOff();
+      gameChat.systemMessage("Ensemble S/A is off.");
+    };
+    const toggle = () => {
+      if (active) end();
+      else turnOn();
+    };
+    const toggleMessage = () => {
+      if (!active || !quiz.inQuiz) {
+        gameChat.systemMessage(
+          "You can change the S/A message only in a quiz, while Ensemble S/A is on."
+        );
+        return;
+      }
+      setShowMessage(!showMessage);
+    };
+    const toggleInfo = () => {
+      showInfo = !showInfo;
+      if (!showInfo) songInfo.clear();
+      else if (active && stats) songInfo.show(stats);
+    };
+    const subcommands = {
+      start: {
+        help: "Turn on Ensemble S/A and share it with the players in the room",
+        run: start
+      },
+      stop: {
+        help: "Stop sharing, but keep Ensemble S/A on for you",
+        run: stop
+      },
+      end: { help: "Turn off all Ensemble S/A features", run: end },
+      toggle: {
+        help: "Turn Ensemble S/A on or off, without sharing (ALT+G)",
+        run: toggle
+      },
+      guess: { help: "Show or hide the S/A message (ALT+H)", run: toggleMessage },
+      infobox: {
+        help: "Show or hide the S/A info box (ALT+SHIFT+H)",
+        run: toggleInfo
+      },
+      config: {
+        help: "Open the settings (ALT+SHIFT+G)",
+        run: () => modal.open()
+      },
+      rules: {
+        help: "Send the link to the rules in chat",
+        run: () => sendChatMessage(`🎺 Ensemble S/A rules: ${RULES_URL}`)
+      }
+    };
+    registerCommand(
+      "ensemble",
+      () => ({
+        shortHelp: "Host a song/artist game",
+        longHelp: [
+          `Usage: /ensemble [${Object.keys(subcommands).join("|")}]`,
+          ...Object.entries(subcommands).map(
+            ([name, { help }]) => `${name}: ${help}`
+          ),
+          `Ensemble S/A: ${active ? "on" : "off"}. Ensemble mode: ${ensembleMode ? "on" : "off"}.`,
+          `Original userscript and server by Einlar: ${ORIGINAL_URL}`
+        ].join("</br>")
+      }),
+      (args) => {
+        const name = args.trim().toLowerCase();
+        if (Object.hasOwn(subcommands, name)) subcommands[name].run();
+        else {
+          gameChat.systemMessage(
+            `Usage: /ensemble [${Object.keys(subcommands).join("|")}]`
+          );
+        }
+      }
+    );
+    document.addEventListener("keydown", (event) => {
+      if (!event.altKey && !event.metaKey) return;
+      let run;
+      if (event.code === "KeyG") {
+        if (event.shiftKey) run = active ? () => modal.open() : void 0;
+        else if (lobby.inLobby || quiz.inQuiz) run = toggle;
+      } else if (event.code === "KeyH") {
+        if (event.shiftKey) run = toggleInfo;
+        else if (active && quiz.inQuiz) run = toggleMessage;
+      }
+      if (!run) return;
+      event.preventDefault();
+      if (!event.repeat) run();
+    });
+    $("#qpAnswerInput").on("focus", () => {
+      if (active && showMessage && focusTarget === "song") focusSong();
+    });
+    const playNextVideo = quizVideoController.playNextVideo;
+    quizVideoController.playNextVideo = function() {
+      playNextVideo.call(this);
+      if (active) sendCurrentSong();
+    };
+    const storeSong = ({ songInfo: song }) => {
+      const fileName = currentFileNames()[0];
+      const { artistInfo } = song;
+      if (!fileName || !artistInfo) return;
+      const names = {
+        fileName,
+        songName: song.songName,
+        animeEnglish: song.animeNames.english,
+        animeRomaji: song.animeNames.romaji
+      };
+      if (artistInfo.groupId === void 0) {
+        server.storeSong({ ...names, group: null, artists: [artistInfo.name] });
+        return;
+      }
+      requestGroupMembers(
+        artistInfo.groupId,
+        (artists) => server.storeSong({ ...names, group: artistInfo.name, artists })
+      );
+    };
+    const turnOffInNewRoom = ({ error }) => {
+      if (active && !error) end();
+    };
+    addListeners({
+      "answer results": (data) => {
+        songInfo.collapse();
+        if (active) storeSong(data);
+      },
+      "game chat update": ({ messages }) => {
+        messages.forEach(({ message }) => sendGuess(message));
+      },
+      "Game Chat Message": ({ message, teamMessage }) => {
+        if (teamMessage) sendGuess(message);
+      },
+      "team member answer": ({ gamePlayerId, answer }) => {
+        if (!active) return;
+        if (!showMessage || !quiz.players[gamePlayerId]?.isSelf) sendGuess(answer);
+        server.setAnswers({
+          ...Object.fromEntries(
+            Object.entries(quiz.players).map(([id, player]) => [
+              id,
+              player.avatarSlot._answer
+            ])
+          ),
+          [gamePlayerId]: answer
+        });
+      },
+      "play next song": ({ songNumber }) => {
+        answerLocked = false;
+        serverAnswer = null;
+        sentAnswer = null;
+        songField.clear();
+        if (!active) return;
+        server.setAnswers({});
+        if (songNumber > 1 && settings.auto_message && !showMessage) {
+          setShowMessage(true);
+        }
+      },
+      "guess phase over": () => {
+        answerLocked = false;
+        if (!active || !showMessage || !stats?.anime) return;
+        const answer = lastSubmittedAnswer();
+        if ((!answer || !isValidAnime(answer)) && isValidAnime(stats.anime)) {
+          sentAnswer = stats.anime;
+          submitAnswer(stats.anime);
+        }
+      },
+      "Game Starting": () => {
+        if (!active) return;
+        stats = null;
+        songInfo.clear();
+        showMessage = settings.auto_show;
+        if (!showMessage) {
+          gameChat.systemMessage(
+            "The S/A message is off. Press ALT+H to show it."
+          );
+        }
+      },
+      "New Player": checkNewPlayer,
+      "New Spectator": checkNewPlayer,
+      "Rejoining Player": checkNewPlayer,
+      "Join Game": turnOffInNewRoom,
+      "Spectate Game": turnOffInNewRoom
+    });
+  }
+
+  const __vite_glob_0_14 = /*#__PURE__*/Object.freeze(/*#__PURE__*/Object.defineProperty({
+    __proto__: null,
+    default: setup$c
+  }, Symbol.toStringTag, { value: 'Module' }));
+
   const WORD_SEP = "    ";
   const LETTER_SEP = " ";
   function fixTitle(title) {
     return title.split(WORD_SEP).map((x) => x.replaceAll(LETTER_SEP, "")).join(" ");
   }
-  async function setup$c() {
+  async function setup$b() {
     const target = document.getElementById("qpAnimeName");
     if (!target) {
       throw new Error("qpAnimeName element not found");
@@ -2668,9 +3868,9 @@
     };
   }
 
-  const __vite_glob_0_14 = /*#__PURE__*/Object.freeze(/*#__PURE__*/Object.defineProperty({
+  const __vite_glob_0_15 = /*#__PURE__*/Object.freeze(/*#__PURE__*/Object.defineProperty({
     __proto__: null,
-    default: setup$c
+    default: setup$b
   }, Symbol.toStringTag, { value: 'Module' }));
 
   const STORAGE_KEY = "amqForcedVideoHost";
@@ -2682,7 +3882,7 @@
   border-radius: 3px;
 }
 `;
-  async function setup$b() {
+  async function setup$a() {
     await ensureHostRowsLoaded();
     const hosts = videoResolver.hostOrder;
     let forcedHost = readStoredHost(hosts);
@@ -2774,12 +3974,12 @@
     }
   }
 
-  const __vite_glob_0_15 = /*#__PURE__*/Object.freeze(/*#__PURE__*/Object.defineProperty({
+  const __vite_glob_0_16 = /*#__PURE__*/Object.freeze(/*#__PURE__*/Object.defineProperty({
     __proto__: null,
-    default: setup$b
+    default: setup$a
   }, Symbol.toStringTag, { value: 'Module' }));
 
-  async function setup$a() {
+  async function setup$9() {
     addListener("Jam Vote Result", (data) => {
       const selectedTheme = data.themeResult.option.name;
       const winnerVote = data.themeResult.vote.profileInfo.name;
@@ -2793,9 +3993,9 @@
     });
   }
 
-  const __vite_glob_0_16 = /*#__PURE__*/Object.freeze(/*#__PURE__*/Object.defineProperty({
+  const __vite_glob_0_17 = /*#__PURE__*/Object.freeze(/*#__PURE__*/Object.defineProperty({
     __proto__: null,
-    default: setup$a
+    default: setup$9
   }, Symbol.toStringTag, { value: 'Module' }));
 
   const KEYS = {
@@ -2811,7 +4011,7 @@
     NEXUS_TARGET_PREV_ENEMY: "arrowleft",
     NEXUS_TARGET_NEXT_ENEMY: "arrowright"
   };
-  async function setup$9() {
+  async function setup$8() {
     const focusAnswer = () => {
       const answerInput = $("#qpAnswerInput");
       answerInput.click();
@@ -2907,76 +4107,6 @@
         }
       }
     });
-  }
-
-  const __vite_glob_0_17 = /*#__PURE__*/Object.freeze(/*#__PURE__*/Object.defineProperty({
-    __proto__: null,
-    default: setup$9
-  }, Symbol.toStringTag, { value: 'Module' }));
-
-  const ENSEMBLE_SERVER_URL = "ws://localhost:8765";
-  const TIMEOUT_MS = 5e3;
-  function fetchAlts() {
-    return new Promise((resolve, reject) => {
-      const websocket = new WebSocket(ENSEMBLE_SERVER_URL);
-      const timer = setTimeout(() => {
-        websocket.close();
-        reject(new Error("the Ensemble server did not answer"));
-      }, TIMEOUT_MS);
-      websocket.onopen = () => websocket.send("getAllAlts");
-      websocket.onerror = () => {
-        clearTimeout(timer);
-        reject(new Error(`cannot connect to ${ENSEMBLE_SERVER_URL}`));
-      };
-      websocket.onmessage = (event) => {
-        const message = String(event.data);
-        if (!message.startsWith("allAlts:")) return;
-        clearTimeout(timer);
-        websocket.close();
-        resolve(JSON.parse(message.slice("allAlts:".length)));
-      };
-    });
-  }
-  const normalize = (name) => name.trim().toLowerCase().split(/\s+/).join(" ");
-  const nameMatches = (name, query) => {
-    const target = normalize(name);
-    return target === query || target.split(" ").reverse().join(" ") === query;
-  };
-  const escapeHtml = (text) => text.replace(/[&<>"']/g, (char) => `&#${char.charCodeAt(0)};`);
-  async function setup$8() {
-    registerCommand(
-      "nicknames",
-      () => ({
-        shortHelp: "Show the nicknames of an artist",
-        longHelp: "Usage: /nicknames &lt;artist&gt;</br>Shows the artist nicknames that the Ensemble S/A server uses. Case does not matter, and the family name can come first."
-      }),
-      (args) => {
-        const query = normalize(args);
-        if (!query) {
-          gameChat.systemMessage("Usage: /nicknames &lt;artist&gt;");
-          return;
-        }
-        fetchAlts().then(
-          (alts) => {
-            const matches = alts.filter(
-              ([name, type]) => type === "artist" && nameMatches(name, query)
-            );
-            if (!matches.length) {
-              gameChat.systemMessage(
-                `No nicknames for ${escapeHtml(args.trim())}.`
-              );
-              return;
-            }
-            for (const [name, , nicknames] of matches) {
-              gameChat.systemMessage(
-                `${escapeHtml(name)}: ${nicknames.map(escapeHtml).join(", ")}`
-              );
-            }
-          },
-          (error) => gameChat.systemMessage(`/nicknames failed: ${error.message}`)
-        );
-      }
-    );
   }
 
   const __vite_glob_0_18 = /*#__PURE__*/Object.freeze(/*#__PURE__*/Object.defineProperty({
@@ -4625,7 +5755,7 @@ Last minute: median ${Math.round(median(history))} ms, lowest ${Math.round(Math.
     );
   }
 
-  const scripts = /* #__PURE__ */ Object.assign({"./answerInput.ts": __vite_glob_0_0,"./answerTimes.ts": __vite_glob_0_1,"./antiAfk.ts": __vite_glob_0_2,"./autoHideVideo.ts": __vite_glob_0_3,"./autoSkip.ts": __vite_glob_0_4,"./autoSubmit.ts": __vite_glob_0_5,"./autoVoter.ts": __vite_glob_0_6,"./betterDropdown.ts": __vite_glob_0_7,"./chatTimestamps.ts": __vite_glob_0_8,"./commands.ts": __vite_glob_0_9,"./customCommands.ts": __vite_glob_0_10,"./customCss.ts": __vite_glob_0_11,"./easyExtraInfo.ts": __vite_glob_0_12,"./easySettings.ts": __vite_glob_0_13,"./fixHints.ts": __vite_glob_0_14,"./forceVideoHost.ts": __vite_glob_0_15,"./jamVoteResultAnnouncer.ts": __vite_glob_0_16,"./keyboardShortcuts.ts": __vite_glob_0_17,"./nicknames.ts": __vite_glob_0_18,"./onlineNotifications.ts": __vite_glob_0_19,"./ping.ts": __vite_glob_0_20,"./playedSongs.ts": __vite_glob_0_21,"./playerStats.ts": __vite_glob_0_22,"./showExtraSongInfo.ts": __vite_glob_0_23,"./songHistory.ts": __vite_glob_0_24,"./typingSpeed.ts": __vite_glob_0_25,"./videoCache.ts": __vite_glob_0_26
+  const scripts = /* #__PURE__ */ Object.assign({"./answerInput.ts": __vite_glob_0_0,"./answerTimes.ts": __vite_glob_0_1,"./antiAfk.ts": __vite_glob_0_2,"./autoHideVideo.ts": __vite_glob_0_3,"./autoSkip.ts": __vite_glob_0_4,"./autoSubmit.ts": __vite_glob_0_5,"./autoVoter.ts": __vite_glob_0_6,"./betterDropdown.ts": __vite_glob_0_7,"./chatTimestamps.ts": __vite_glob_0_8,"./commands.ts": __vite_glob_0_9,"./customCommands.ts": __vite_glob_0_10,"./customCss.ts": __vite_glob_0_11,"./easyExtraInfo.ts": __vite_glob_0_12,"./easySettings.ts": __vite_glob_0_13,"./ensemble.ts": __vite_glob_0_14,"./fixHints.ts": __vite_glob_0_15,"./forceVideoHost.ts": __vite_glob_0_16,"./jamVoteResultAnnouncer.ts": __vite_glob_0_17,"./keyboardShortcuts.ts": __vite_glob_0_18,"./onlineNotifications.ts": __vite_glob_0_19,"./ping.ts": __vite_glob_0_20,"./playedSongs.ts": __vite_glob_0_21,"./playerStats.ts": __vite_glob_0_22,"./showExtraSongInfo.ts": __vite_glob_0_23,"./songHistory.ts": __vite_glob_0_24,"./typingSpeed.ts": __vite_glob_0_25,"./videoCache.ts": __vite_glob_0_26
 
   });
   async function main() {

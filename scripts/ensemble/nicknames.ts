@@ -4,14 +4,16 @@
  * not included, because the server does not send them.
  */
 
-import { registerCommand } from './commands'
+import { ENSEMBLE_SERVER_URL } from '@shared/ensemble'
+import { registerCommand } from '../commands'
+import type { AltEntry } from './server'
 
-const ENSEMBLE_SERVER_URL = 'ws://localhost:8765'
 const TIMEOUT_MS = 5_000
 
-type AltEntry = [name: string, type: 'song' | 'artist', alts: string[]]
-
-/** Asks the server for every alt, on a connection of its own. */
+/**
+ * Asks the server for every alt, on a connection of its own, so the command
+ * works while Ensemble S/A is off.
+ */
 function fetchAlts(): Promise<AltEntry[]> {
   return new Promise((resolve, reject) => {
     const websocket = new WebSocket(ENSEMBLE_SERVER_URL)
@@ -46,7 +48,7 @@ const nameMatches = (name: string, query: string) => {
 const escapeHtml = (text: string) =>
   text.replace(/[&<>"']/g, (char) => `&#${char.charCodeAt(0)};`)
 
-export default async function setup() {
+export function registerNicknames() {
   registerCommand(
     'nicknames',
     () => ({

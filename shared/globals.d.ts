@@ -321,7 +321,10 @@ declare global {
         /** The level when the game started. */
         level: number
         host: boolean
-        avatarSlot: { lifeCounterController: { currentLives: number } }
+        avatarSlot: {
+          lifeCounterController: { currentLives: number }
+          _answer: string | null
+        }
       }
     >
     /** Nexus only. */
@@ -336,6 +339,8 @@ declare global {
       _toggled: boolean
       highlight: boolean
       sendSkipVote: () => void
+      /** Does nothing while AMQ does not accept skip votes. */
+      voteSkip: () => void
     }
     [key: string]: any
   }
@@ -361,6 +366,7 @@ declare global {
     getCurrentVideoLength: () => number | null
     getCurrentVideoGuessMode: () => unknown
     nextVideoInfo: (songInfo: SongVideoInfo, ...rest: any[]) => void
+    playNextVideo: () => void
     loadNextVideo: () => void
     _nextVideoInfo: { songInfo: SongVideoInfo; [key: string]: any } | null
     /** Makes the buffered player the current one, before it plays. */
@@ -431,6 +437,9 @@ declare global {
   }
 
   const gameChat: any
+
+  /** `chatBar.js`. The bar of direct message boxes. */
+  const ChatBar: any
 
   const AfkKicker: any
   const afkKicker: any
